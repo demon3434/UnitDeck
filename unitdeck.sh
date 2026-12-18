@@ -32,7 +32,7 @@ start_app() {
     echo -e "${GREEN}[INFO] 正在构建并后台启动 UnitDeck 容器...${NC}"
     docker compose up -d --build
     echo -e "${GREEN}[成功] UnitDeck 现已成功启动！${NC}"
-    echo -e "访问地址: ${YELLOW}http://$(hostname -I | awk '{print $1}'):8080${NC}"
+    echo -e "访问地址: ${YELLOW}http://$(hostname -I | awk '{print $1}'):28420${NC}"
     echo -e "默认账号: ${YELLOW}admin${NC} | 默认密码: ${YELLOW}admin123${NC}"
 }
 
@@ -55,9 +55,25 @@ view_logs() {
 
 reset_password() {
     echo -e "${YELLOW}[INFO] 正在重置 UnitDeck 管理员密码为默认 (admin123)...${NC}"
-    if [ -f "./data/auth.json" ]; then
-        rm -f "./data/auth.json"
+    local reset_done=false
+
+    if docker compose exec -T unitdeck test -f /app/data/auth.json 2>/dev/null; then
+        docker compose exec -T unitdeck rm -f /app/data/auth.json
         docker compose restart
+        reset_done=true
+    else
+        for auth_path in "/opt/unitdeck/data/auth.json" "./data/auth.json"; do
+            if [ -f "${auth_path}" ]; then
+                rm -f "${auth_path}"
+                reset_done=true
+            fi
+        done
+        if [ "${reset_done}" = true ]; then
+            docker compose restart 2>/dev/null || true
+        fi
+    fi
+
+    if [ "${reset_done}" = true ]; then
         echo -e "${GREEN}[成功] 密码已重置为: admin123${NC}"
     else
         echo -e "${GREEN}[INFO] 认证文件尚未生成，默认密码即为 admin123${NC}"
@@ -82,7 +98,7 @@ deploy_image() {
     echo -e "${GREEN}[INFO] 正在启动最新容器...${NC}"
     docker compose up -d
     echo -e "${GREEN}[成功] UnitDeck 已成功部署启动！${NC}"
-    echo -e "访问地址: ${YELLOW}http://$(hostname -I | awk '{print $1}'):8080${NC}"
+    echo -e "访问地址: ${YELLOW}http://$(hostname -I | awk '{print $1}'):28420${NC}"
 }
 
 show_status() {

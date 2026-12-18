@@ -4,7 +4,7 @@ WORKDIR /app
 
 ENV PYTHONUNBUFFERED=1 \
     DATA_DIR=/app/data \
-    PORT=8080
+    PORT=28420
 
 # Configure Aliyun Debian Mirror for rock-solid stability and high speed
 RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || \
@@ -27,8 +27,8 @@ COPY backend/app ./app
 # Copy built frontend assets
 COPY frontend/dist ./frontend/dist
 
-EXPOSE 8080
+EXPOSE 28420
 
 VOLUME ["/app/data"]
 
-CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["sh", "-c", "exec python -m uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-28420}"]

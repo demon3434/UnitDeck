@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "./data")).resolve()
 AUTH_FILE = DATA_DIR / "auth.json"
+TOKENS_FILE = DATA_DIR / "tokens.json"
 
 class AuthUser(BaseModel):
     username: str = "admin"
@@ -53,8 +54,9 @@ class LoginRateLimiter:
 
 rate_limiter = LoginRateLimiter()
 
-# Token Store: token -> dict with username, version, exp
+# Token Store: token -> dict with username, version, exp (persisted in TOKENS_FILE)
 _TOKEN_STORE: dict[str, dict] = {}
+_TOKENS_LOADED: bool = False
 
 def hash_password_bcrypt(password: str) -> str:
     """Hash password using bcrypt with automatic salt generation"""
@@ -110,11 +112,37 @@ class AuthManager:
             json.dump(user.model_dump(), f, indent=2)
 
     @staticmethod
+    def _ensure_tokens_loaded():
+        global _TOKENS_LOADED
+        if _TOKENS_LOADED:
+            return
+        _TOKENS_LOADED = True
+        if TOKENS_FILE.exists():
+            try:
+                with open(TOKENS_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    _TOKEN_STORE.update(data)
+            except Exception:
+                pass
+
+    @staticmethod
+    def _save_tokens():
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp_file = TOKENS_FILE.with_suffix(".json.tmp")
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump(_TOKEN_STORE, f, indent=2)
+        os.replace(tmp_file, TOKENS_FILE)
+
+    @staticmethod
     def clean_expired_tokens():
+        AuthManager._ensure_tokens_loaded()
         now = time.time()
         expired_keys = [k for k, v in _TOKEN_STORE.items() if v.get("exp", 0) <= now]
-        for k in expired_keys:
-            _TOKEN_STORE.pop(k, None)
+        if expired_keys:
+            for k in expired_keys:
+                _TOKEN_STORE.pop(k, None)
+            AuthManager._save_tokens()
 
     @staticmethod
     def verify_login(username: str, password: str, client_ip: str = "127.0.0.1") -> Tuple[Optional[str], Optional[str]]:
@@ -147,6 +175,7 @@ class AuthManager:
                 "version": user.token_version,
                 "exp": time.time() + (7 * 86400) # 7 days validity
             }
+            AuthManager._save_tokens()
             return token, None
 
         is_locked_now, lock_time = rate_limiter.record_failure(client_ip)
@@ -178,8 +207,10 @@ class AuthManager:
     @staticmethod
     def revoke_token(token: str) -> bool:
         """Revoke active token on explicit logout"""
+        AuthManager._ensure_tokens_loaded()
         if token in _TOKEN_STORE:
             del _TOKEN_STORE[token]
+            AuthManager._save_tokens()
             return True
         return False
 
@@ -194,6 +225,8 @@ class AuthManager:
         user.salt = ""
         user.token_version += 1 # Invalidate all active tokens globally
         AuthManager.save_user(user)
-        # Clear local token store to kick current sessions
+        # Clear local and persisted token store to kick current sessions
+        AuthManager._ensure_tokens_loaded()
         _TOKEN_STORE.clear()
+        AuthManager._save_tokens()
         return True

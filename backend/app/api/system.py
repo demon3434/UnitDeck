@@ -2,17 +2,17 @@ import glob
 import os
 import shutil
 import time
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from app.api.auth import get_current_user
-from app.api.gpu import get_gpu_status
+from app.api.gpu import get_all_gpus_status
 from app.core.systemd_mgr import SystemdManager
 
 router = APIRouter(prefix="/api/system", tags=["System Hardware"])
 
 _last_cpu_times = None
 _last_cpu_check_time = 0.0
-_cached_cpu_percent = 5.0
+_cached_cpu_percent = 0.0
 
 _last_net_bytes = None
 _last_net_check_time = 0.0
@@ -42,11 +42,11 @@ def read_cpu_percent() -> float:
             _last_cpu_times = (idle, total)
             _last_cpu_check_time = now
             return _cached_cpu_percent
-    except Exception:
-        pass
-    return 12.5
+        raise RuntimeError("Invalid /proc/stat format")
+    except Exception as e:
+        raise RuntimeError(f"Failed to read CPU usage: {e}") from e
 
-def read_cpu_temp() -> int:
+def read_cpu_temp() -> Optional[int]:
     """Read CPU temperature via hwmon (coretemp/k10temp) or thermal_zone"""
     for name_path in glob.glob("/sys/class/hwmon/hwmon*/name"):
         try:
@@ -72,7 +72,7 @@ def read_cpu_temp() -> int:
                     return val
         except Exception:
             continue
-    return 37
+    return None
 
 def read_cpu_info() -> Dict[str, Any]:
     cores = os.cpu_count() or 4
@@ -118,13 +118,8 @@ def read_ram_info() -> Dict[str, Any]:
                 "free_mb": avail_mb,
                 "percent": pct
             }
-    except Exception:
-        return {
-            "total_mb": 32768,
-            "used_mb": 12840,
-            "free_mb": 19928,
-            "percent": 39.2
-        }
+    except Exception as e:
+        raise RuntimeError(f"Failed to read RAM info: {e}") from e
 
 def read_disk_info() -> Dict[str, Any]:
     path = "/opt" if os.path.exists("/opt") else "/"
@@ -141,14 +136,8 @@ def read_disk_info() -> Dict[str, Any]:
             "free_gb": free_gb,
             "percent": pct
         }
-    except Exception:
-        return {
-            "path": "/",
-            "total_gb": 500.0,
-            "used_gb": 182.4,
-            "free_gb": 317.6,
-            "percent": 36.5
-        }
+    except Exception as e:
+        raise RuntimeError(f"Failed to read disk usage for '{path}': {e}") from e
 
 def read_net_info() -> Dict[str, Any]:
     global _last_net_bytes, _last_net_check_time, _cached_net_rates
@@ -176,8 +165,8 @@ def read_net_info() -> Dict[str, Any]:
         
         _last_net_bytes = (tot_rx, tot_tx)
         _last_net_check_time = now
-    except Exception:
-        pass
+    except Exception as e:
+        raise RuntimeError(f"Failed to read network stats: {e}") from e
 
     return {
         "rx_kb_s": _cached_net_rates["rx_kb_s"],
@@ -188,15 +177,20 @@ def read_net_info() -> Dict[str, Any]:
 
 @router.get("/metrics")
 async def get_system_metrics():
-    gpu_data = await get_gpu_status()
-    gpu_dict = gpu_data.model_dump() if hasattr(gpu_data, "model_dump") else gpu_data.dict()
-    return {
-        "cpu": read_cpu_info(),
-        "ram": read_ram_info(),
-        "disk": read_disk_info(),
-        "net": read_net_info(),
-        "gpu": gpu_dict
-    }
+    try:
+        gpu_list = await get_all_gpus_status()
+        gpus_dicts = [g.model_dump() if hasattr(g, "model_dump") else g.dict() for g in gpu_list]
+        primary_gpu = gpus_dicts[0] if gpus_dicts else {}
+        return {
+            "cpu": read_cpu_info(),
+            "ram": read_ram_info(),
+            "disk": read_disk_info(),
+            "net": read_net_info(),
+            "gpu": primary_gpu,
+            "gpus": gpus_dicts
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"系统监控数据采集失败: {e}")
 
 @router.post("/host/reboot")
 async def reboot_host(user: dict = Depends(get_current_user)):

@@ -9,9 +9,9 @@ services:
     pid: host
     privileged: true
     ports:
-      - "8080:8080"
+      - "28420:28420"
     environment:
-      - PORT=8080
+      - PORT=28420
       - DATA_DIR=/app/data
     volumes:
       # Persistent storage under /opt as requested by user

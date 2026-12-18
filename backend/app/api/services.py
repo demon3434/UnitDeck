@@ -50,6 +50,43 @@ async def get_all_services_status():
         ))
     return results
 
+async def _dispatch_unit_action(unit, action: str, scope: str, timeout: int):
+    """Execute action via custom commands when configured, otherwise via systemd."""
+    has_custom_cmd = bool(
+        unit.is_custom and (
+            (unit.custom_start_cmd and unit.custom_start_cmd.strip())
+            or (unit.custom_stop_cmd and unit.custom_stop_cmd.strip())
+        )
+    )
+    if has_custom_cmd:
+        if action in ["enable", "disable"]:
+            raise HTTPException(
+                status_code=400,
+                detail="Boot auto-start (enable/disable) is only supported for systemd units, not custom command programs."
+            )
+        cmd_timeout = max(timeout, 30)
+        if action == "start":
+            if not unit.custom_start_cmd or not unit.custom_start_cmd.strip():
+                raise HTTPException(status_code=400, detail=f"No custom_start_cmd configured for {unit.unit_name}")
+            return await SystemdManager.execute_custom_command(unit.unit_name, "start", unit.custom_start_cmd, timeout=cmd_timeout)
+        if action == "stop":
+            if not unit.custom_stop_cmd or not unit.custom_stop_cmd.strip():
+                raise HTTPException(status_code=400, detail=f"No custom_stop_cmd configured for {unit.unit_name}")
+            return await SystemdManager.execute_custom_command(unit.unit_name, "stop", unit.custom_stop_cmd, timeout=cmd_timeout)
+        if action == "restart":
+            if unit.custom_stop_cmd and unit.custom_stop_cmd.strip():
+                await SystemdManager.execute_custom_command(unit.unit_name, "stop", unit.custom_stop_cmd, timeout=cmd_timeout)
+            if not unit.custom_start_cmd or not unit.custom_start_cmd.strip():
+                raise HTTPException(status_code=400, detail=f"No custom_start_cmd configured for {unit.unit_name}")
+            return await SystemdManager.execute_custom_command(unit.unit_name, "restart", unit.custom_start_cmd, timeout=cmd_timeout)
+
+    return await SystemdManager.control_unit(
+        unit_name=unit.unit_name,
+        action=action,
+        scope=scope,
+        force_kill_timeout=timeout
+    )
+
 @router.post("/action")
 async def execute_action(req: ActionRequest):
     """Execute single action (start, stop, restart, enable, disable)"""
@@ -60,13 +97,9 @@ async def execute_action(req: ActionRequest):
     
     timeout = cfg.settings.kill_timeout_seconds if cfg.settings.enable_force_kill else 0
     try:
-        res = await SystemdManager.control_unit(
-            unit_name=req.unit_name,
-            action=req.action,
-            scope=req.scope,
-            force_kill_timeout=timeout
-        )
-        return res
+        return await _dispatch_unit_action(unit, req.action, req.scope, timeout)
+    except HTTPException:
+        raise
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
     except Exception as e:
@@ -90,7 +123,7 @@ async def stop_all_services():
             
     # Concurrently stop all active units
     stop_tasks = [
-        SystemdManager.control_unit(u.unit_name, "stop", u.scope, force_kill_timeout=timeout)
+        _dispatch_unit_action(u, "stop", u.scope, timeout)
         for u in active_units
     ]
     stop_results = await asyncio.gather(*stop_tasks, return_exceptions=True)
@@ -114,11 +147,25 @@ async def stop_all_services():
 async def clean_resources():
     """Manually trigger deep cleaning of GPU memory, RAM and CPU leftovers"""
     cfg = ConfigManager.get_config()
-    # Find PIDs of any still active managed services so we don't accidentally kill them
-    status_tasks = [SystemdManager.get_unit_status(u.unit_name, u.scope) for u in cfg.units if u.enabled]
+    enabled_units = [u for u in cfg.units if u.enabled]
+    # Find all PIDs (including cgroup child/worker processes) of active managed services
+    status_tasks = [SystemdManager.get_unit_status(u.unit_name, u.scope) for u in enabled_units]
     statuses = await asyncio.gather(*status_tasks, return_exceptions=True)
-    active_pids = [st.main_pid for st in statuses if not isinstance(st, Exception) and st.main_pid > 0]
-    
+
+    pid_tasks = []
+    for u, st in zip(enabled_units, statuses):
+        if not isinstance(st, Exception) and (st.active_state in ["active", "activating"] or st.main_pid > 0):
+            pid_tasks.append(SystemdManager.get_unit_pids(u.unit_name, scope=u.scope, main_pid=st.main_pid))
+
+    pid_lists = await asyncio.gather(*pid_tasks, return_exceptions=True) if pid_tasks else []
+    active_pids = sorted({
+        pid
+        for plist in pid_lists
+        if not isinstance(plist, Exception)
+        for pid in plist
+        if pid > 0
+    })
+
     result = await ResourceCleaner.perform_deep_clean(active_unit_pids=active_pids)
     return result
 

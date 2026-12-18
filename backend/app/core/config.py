@@ -38,14 +38,7 @@ class ConfigManager:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         if not CONFIG_FILE.exists():
             default_config = AppConfig(
-                units=[
-                    ManagedUnit(unit_name="heartmula.service", display_name="HeartMuLa AI音乐生成", description="HeartMuLa AI Music Generation Web Service", scope="system"),
-                    ManagedUnit(unit_name="comfyui.service", display_name="ComfyUI 绘画工具", description="ComfyUI Stable Diffusion GUI", scope="system"),
-                    ManagedUnit(unit_name="diffrhythm2.service", display_name="DiffRhythm2 歌声合成", description="DiffRhythm2 AI Voice Engine", scope="system"),
-                    ManagedUnit(unit_name="acestep.service", display_name="ACE-Step 伴奏生成", description="ACE-Step Music Production", scope="system"),
-                    ManagedUnit(unit_name="voicestudio.service", display_name="VoiceStudio 声音工坊", description="VoiceStudio Speech & Vocal Suite", scope="system"),
-                    ManagedUnit(unit_name="yue2-studio.service", display_name="Yue2-Studio 音乐创作", description="Yue2-Studio Music Inference", scope="system"),
-                ],
+                units=[],
                 settings=SystemSettings()
             )
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:

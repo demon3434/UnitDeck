@@ -48,12 +48,11 @@ class ResourceCleaner:
         freed_vram_mb = 0
 
         if not NVIDIA_SMI_BIN or not os.path.exists(NVIDIA_SMI_BIN):
-            # Development/mock simulation
             return {
                 "success": True,
-                "freed_vram_mb": 4200,
-                "killed_pids": [99991],
-                "message": "Simulated GPU memory cleaned (Mock)"
+                "freed_vram_mb": 0,
+                "killed_pids": [],
+                "message": "nvidia-smi not available; skipped GPU process cleanup"
             }
 
         try:

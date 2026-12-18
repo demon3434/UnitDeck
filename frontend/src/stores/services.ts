@@ -37,6 +37,7 @@ export interface GpuStatus {
   gpu_utilization_percent: number;
   temperature_celsius: number;
   power_watts?: number;
+  error?: string | null;
 }
 
 export interface SystemMetrics {
@@ -67,12 +68,14 @@ export interface SystemMetrics {
     total_tx_gb: number;
   };
   gpu: GpuStatus;
+  gpus?: GpuStatus[];
 }
 
 export const useServicesStore = defineStore('services', () => {
   const services = ref<ManagedService[]>([]);
   const gpu = ref<GpuStatus | null>(null);
   const metrics = ref<SystemMetrics | null>(null);
+  const metricsError = ref<string | null>(null);
   const searchKeyword = ref('');
   const loading = ref(false);
   const actionLoading = ref<Record<string, boolean>>({});
@@ -92,10 +95,13 @@ export const useServicesStore = defineStore('services', () => {
     try {
       const res = await api.get('/system/metrics');
       metrics.value = res.data;
+      metricsError.value = null;
       if (res.data.gpu) {
         gpu.value = res.data.gpu;
       }
-    } catch (e) {
+    } catch (e: any) {
+      metricsError.value = e.response?.data?.detail || e.message || '获取硬件监控数据失败';
+      metrics.value = null;
       console.error('Fetch metrics failed', e);
     }
   }
@@ -163,6 +169,7 @@ export const useServicesStore = defineStore('services', () => {
     services,
     gpu,
     metrics,
+    metricsError,
     searchKeyword,
     loading,
     actionLoading,

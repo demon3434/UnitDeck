@@ -82,9 +82,9 @@ services:
     restart: unless-stopped
     pid: host
     ports:
-      - "8080:8080"
+      - "28420:28420"
     environment:
-      - PORT=8080
+      - PORT=28420
       - DATA_DIR=/app/data
     volumes:
       # 保存已勾选的服务配置和密码文件
@@ -107,7 +107,7 @@ services:
 docker compose up -d
 ```
 
-启动后即可通过浏览器访问：`http://<您的宿主机IP>:8080`。
+启动后即可通过浏览器访问：`http://<您的宿主机IP>:28420`。
 
 ---
 

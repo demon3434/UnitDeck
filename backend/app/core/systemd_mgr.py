@@ -73,7 +73,7 @@ USER_APP_KEYWORDS = (
     "ollama", "vllm", "comfy", "comfyui", "sd", "webui", "diff", "whisper",
     "voice", "audio", "model", "llm", "chat", "bot", "worker", "fastapi",
     "gradio", "streamlit", "open-webui", "text-generation", "kobold", "tabby",
-    "heartmula", "acestep", "diffrhythm", "voicestudio", "jupyter", "torch", "rag"
+    "jupyter", "torch", "rag"
 )
 
 class UnitDetail(BaseModel):
@@ -88,16 +88,6 @@ class UnitDetail(BaseModel):
     memory_current: Optional[str] = None
     started_at: Optional[str] = None
     description: str = ""
-
-_MOCK_UNITS: Dict[str, Dict[str, any]] = {
-    "heartmula.service": {"state": "active", "enabled": True, "pid": 10421, "mem": "4.8 GB", "scope": "system", "source_type": "custom", "is_recommended": True},
-    "comfyui.service": {"state": "inactive", "enabled": False, "pid": 0, "mem": "0 B", "scope": "system", "source_type": "custom", "is_recommended": True},
-    "diffrhythm2.service": {"state": "inactive", "enabled": True, "pid": 0, "mem": "0 B", "scope": "system", "source_type": "custom", "is_recommended": True},
-    "acestep.service": {"state": "inactive", "enabled": False, "pid": 0, "mem": "0 B", "scope": "system", "source_type": "custom", "is_recommended": True},
-    "voicestudio.service": {"state": "inactive", "enabled": True, "pid": 0, "mem": "0 B", "scope": "system", "source_type": "custom", "is_recommended": True},
-    "cups.service": {"state": "inactive", "enabled": False, "pid": 0, "mem": "0 B", "scope": "system", "source_type": "system_package", "is_recommended": False},
-    "bluetooth.service": {"state": "inactive", "enabled": False, "pid": 0, "mem": "0 B", "scope": "system", "source_type": "system_package", "is_recommended": False},
-}
 
 def build_cmd(tool: str, args: List[str], scope: str = "system") -> List[str]:
     """Build command using nsenter if in host container, or direct binary"""
@@ -159,22 +149,7 @@ class SystemdManager:
     @classmethod
     async def list_candidate_services(cls, include_system_core: bool = False) -> List[Dict[str, any]]:
         if not cls.is_available():
-            mock_items = []
-            for k, v in _MOCK_UNITS.items():
-                is_rec = v.get("is_recommended", True)
-                if not include_system_core and not is_rec:
-                    continue
-                mock_items.append({
-                    "unit_name": k,
-                    "scope": v["scope"],
-                    "status": "enabled" if v["enabled"] else "disabled",
-                    "active_state": v.get("state", "inactive"),
-                    "is_user_app": is_rec,
-                    "source_type": v.get("source_type", "custom"),
-                    "is_recommended": is_rec,
-                    "description": ""
-                })
-            return sorted(mock_items, key=lambda x: (not x["is_recommended"], x["active_state"] != "active", x["unit_name"]))
+            return []
 
         etc_custom_services = await cls.get_etc_custom_services()
         results = []
@@ -240,12 +215,7 @@ class SystemdManager:
     @classmethod
     async def get_unit_status(cls, unit_name: str, scope: str = "system") -> UnitDetail:
         if not cls.is_available():
-            data = _MOCK_UNITS.get(unit_name, {"state": "inactive", "enabled": False, "pid": 0, "mem": "0 B", "scope": scope})
-            return UnitDetail(
-                unit_name=unit_name, scope=scope, load_state="loaded",
-                active_state=data["state"], sub_state="running" if data["state"] == "active" else "dead",
-                is_enabled=data["enabled"], main_pid=data["pid"], memory_current=data["mem"], description=unit_name
-            )
+            return UnitDetail(unit_name=unit_name, scope=scope)
 
         try:
             # Check is-enabled
@@ -288,6 +258,100 @@ class SystemdManager:
             return UnitDetail(unit_name=unit_name, scope=scope)
 
     @classmethod
+    def _collect_ppid_descendants(cls, root_pid: int) -> set[int]:
+        """Walk /proc/<pid>/stat to collect root_pid and all descendant PIDs."""
+        if root_pid <= 0:
+            return set()
+        children_map: Dict[int, List[int]] = {}
+        try:
+            for entry in os.listdir("/proc"):
+                if not entry.isdigit():
+                    continue
+                try:
+                    with open(f"/proc/{entry}/stat", "r", encoding="utf-8", errors="ignore") as f:
+                        stat_str = f.read()
+                    rparen = stat_str.rfind(")")
+                    if rparen == -1:
+                        continue
+                    fields = stat_str[rparen + 2:].split()
+                    if len(fields) >= 2 and fields[1].isdigit():
+                        ppid = int(fields[1])
+                        children_map.setdefault(ppid, []).append(int(entry))
+                except Exception:
+                    continue
+        except Exception:
+            return {root_pid}
+
+        collected = {root_pid}
+        stack = [root_pid]
+        while stack:
+            cur = stack.pop()
+            for child in children_map.get(cur, []):
+                if child not in collected:
+                    collected.add(child)
+                    stack.append(child)
+        return collected
+
+    @classmethod
+    async def get_unit_pids(cls, unit_name: str, scope: str = "system", main_pid: int = 0) -> List[int]:
+        """Resolve all PIDs belonging to a systemd unit via its cgroup, with PPID tree fallback."""
+        pids: set[int] = set()
+        if main_pid > 0:
+            pids.add(main_pid)
+
+        if cls.is_available():
+            try:
+                show_cmd = build_cmd("systemctl", ["show", unit_name, "--property=ControlGroup,MainPID", "--no-pager"], scope=scope)
+                proc = await asyncio.create_subprocess_exec(*show_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                stdout, _ = await proc.communicate()
+                p_dict: Dict[str, str] = {}
+                for line in stdout.decode("utf-8", errors="ignore").splitlines():
+                    if "=" in line:
+                        k, v = line.split("=", 1)
+                        p_dict[k] = v.strip()
+
+                resolved_main = int(p_dict.get("MainPID", "0") or 0)
+                if resolved_main > 0:
+                    pids.add(resolved_main)
+                    main_pid = resolved_main
+
+                cg = p_dict.get("ControlGroup", "")
+                if cg.startswith("/"):
+                    cg_candidates = [f"/sys/fs/cgroup{cg}/cgroup.procs", f"/sys/fs/cgroup/systemd{cg}/cgroup.procs"]
+                    read_ok = False
+                    for cg_path in cg_candidates:
+                        if os.path.exists(cg_path):
+                            try:
+                                with open(cg_path, "r", encoding="utf-8") as f:
+                                    for ln in f:
+                                        if ln.strip().isdigit():
+                                            pids.add(int(ln.strip()))
+                                read_ok = True
+                                break
+                            except Exception:
+                                pass
+                    if not read_ok and USE_NSENTER:
+                        for cg_path in cg_candidates:
+                            try:
+                                ns_cmd = [NSENTER_BIN, "-t", "1", "-m", "-u", "-i", "-n", "-p", "--", "cat", cg_path]
+                                ns_proc = await asyncio.create_subprocess_exec(*ns_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                                ns_out, _ = await ns_proc.communicate()
+                                if ns_proc.returncode == 0:
+                                    for ln in ns_out.decode("utf-8", errors="ignore").splitlines():
+                                        if ln.strip().isdigit():
+                                            pids.add(int(ln.strip()))
+                                    break
+                            except Exception:
+                                pass
+            except Exception:
+                pass
+
+        if main_pid > 0:
+            pids.update(cls._collect_ppid_descendants(main_pid))
+
+        return sorted(p for p in pids if p > 0)
+
+    @classmethod
     async def control_unit(cls, unit_name: str, action: str, scope: str = "system", force_kill_timeout: int = 8) -> Dict[str, any]:
         if action not in ["start", "stop", "restart", "enable", "disable"]:
             raise ValueError(f"Unsupported action: {action}")
@@ -302,13 +366,7 @@ class SystemdManager:
                 raise PermissionError(f"Operating critical infrastructure service '{unit_name}' is strictly prohibited.")
 
         if not cls.is_available():
-            if unit_name in _MOCK_UNITS:
-                if action == "start": _MOCK_UNITS[unit_name]["state"] = "active"
-                elif action == "stop": _MOCK_UNITS[unit_name]["state"] = "inactive"
-                elif action == "restart": _MOCK_UNITS[unit_name]["state"] = "active"
-                elif action == "enable": _MOCK_UNITS[unit_name]["enabled"] = True
-                elif action == "disable": _MOCK_UNITS[unit_name]["enabled"] = False
-            return {"unit_name": unit_name, "action": action, "status": "success", "mock": True}
+            raise RuntimeError("Systemd is not available in this environment.")
 
         cmd = build_cmd("systemctl", [action, "--", unit_name], scope=scope)
         try:
@@ -327,12 +385,45 @@ class SystemdManager:
             raise RuntimeError(f"Action {action} timed out after {force_kill_timeout}s")
 
     @classmethod
+    async def execute_custom_command(cls, unit_name: str, action: str, command: str, timeout: int = 30) -> Dict[str, any]:
+        """Execute a user-configured custom start/stop shell command."""
+        if not command or not command.strip():
+            raise ValueError(f"Custom command for '{action}' on '{unit_name}' is empty")
+
+        try:
+            if USE_NSENTER:
+                proc = await asyncio.create_subprocess_exec(
+                    NSENTER_BIN, "-t", "1", "-m", "-u", "-i", "-n", "-p", "--", "sh", "-c", command,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE
+                )
+            else:
+                proc = await asyncio.create_subprocess_shell(
+                    command,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE
+                )
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=float(timeout))
+            if proc.returncode != 0:
+                err_out = (stderr or stdout).decode("utf-8", errors="ignore").strip()
+                raise RuntimeError(f"Custom command '{action}' failed (exit {proc.returncode}): {err_out}")
+            return {
+                "unit_name": unit_name,
+                "action": action,
+                "status": "success",
+                "custom": True,
+                "output": stdout.decode("utf-8", errors="ignore").strip()
+            }
+        except asyncio.TimeoutError:
+            raise RuntimeError(f"Custom command '{action}' timed out after {timeout}s")
+
+    @classmethod
     async def get_unit_logs(cls, unit_name: str, lines: int = 60, scope: str = "system") -> str:
         if not UNIT_NAME_REGEX.match(unit_name):
             raise ValueError(f"Invalid unit name format: {unit_name}")
 
         if not cls.is_available():
-            return f"[{unit_name}] Mock service logs."
+            return ""
         cmd = build_cmd("journalctl", ["-u", unit_name, "-n", str(lines), "--no-pager"], scope=scope)
         proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         stdout, _ = await proc.communicate()
@@ -347,8 +438,7 @@ class SystemdManager:
         logger.warning(f"SECURITY AUDIT: Host power action '{action}' triggered by operator '{operator}'")
 
         if not cls.is_available():
-            logger.info(f"Systemd not available in this environment. Simulating host power action: {action}")
-            return {"action": action, "status": "scheduled", "mock": True}
+            raise RuntimeError("Systemd is not available in this environment.")
 
         cmd = build_cmd("systemctl", [action])
         try:

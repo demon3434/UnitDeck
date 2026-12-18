@@ -50,7 +50,10 @@
           <div tabindex="0" role="button" class="btn btn-ghost btn-xs sm:btn-sm gap-1.5 border border-base-content/10">
             <Activity class="w-4 h-4 text-primary animate-pulse" />
             <span class="hidden sm:inline font-medium">硬件监控</span>
-            <span v-if="servicesStore.metrics" class="badge badge-xs badge-primary font-mono hidden md:inline">
+            <span v-if="servicesStore.metricsError" class="badge badge-xs badge-error font-mono hidden md:inline">
+              监控异常
+            </span>
+            <span v-else-if="servicesStore.metrics" class="badge badge-xs badge-primary font-mono hidden md:inline">
               CPU {{ servicesStore.metrics.cpu.percent.toFixed(0) }}% · GPU {{ servicesStore.metrics.gpu.gpu_utilization_percent }}%
             </span>
           </div>
@@ -58,7 +61,7 @@
             tabindex="0" 
             class="dropdown-content z-50 mt-2 p-3.5 shadow-2xl bg-base-100/95 backdrop-blur-md rounded-2xl w-80 sm:w-96 max-w-[95vw] border border-base-content/10 text-xs"
           >
-            <HardwareMonitor :metrics="servicesStore.metrics" />
+            <HardwareMonitor :metrics="servicesStore.metrics" :error="servicesStore.metricsError" />
           </div>
         </div>
 
